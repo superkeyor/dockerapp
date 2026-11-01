@@ -14,7 +14,8 @@ DOCKERHUB_USER="superkeyor"
 REPO_VISIBILITY="--public"
 
 # ── Per-project overrides (new projects from dinit start with these values) ───
-RUN_GIT=true       # true/false: git add + commit (+ push to GitHub if not local)
+RUN_LOCAL_BUILD_FIRST=true   # true/false: local docker build (no push) before remote/Docker Hub/GitHub; any failure stops the script
+RUN_GIT=true                 # true/false: git add + commit (+ push to GitHub if not local)
 
 # RUN_DOCKER:
 #   false here, so the template itself is never pushed to Docker Hub
@@ -33,53 +34,19 @@ if [[ -f .env && "$(stat -c %a .env 2>/dev/null || stat -f %Lp .env)" != "600" ]
     chmod 600 .env
 fi
 
-# ── 1. Git: commit (+ push to GitHub if not local) ───────────────────────────
-if [[ "$RUN_GIT" == false ]]; then
-    echo "Skipping git commit and push (not enabled)."
+# ── 1. Local build (no push): fail early, before anything leaves this machine ─
+if [[ "$RUN_LOCAL_BUILD_FIRST" != true ]]; then
+    echo "Skipping local build (not enabled)."
+elif [[ ! -f Dockerfile ]]; then
+    echo "Skipping local build (no Dockerfile)."
+elif [[ $(command -v docker) == "" ]]; then
+    echo "Skipping local build (docker not found)."
 else
-    git add -A
-    git commit -m 'update'
-    if [[ "$REPO_VISIBILITY" == "--local" ]]; then
-        echo "Local mode: skipping git push (no remote)."
-    else
-        git push git@github.com:${GITHUB_USER}/${REPO_NAME}.git
-    fi
+    echo "Building locally..."
+    sudo docker build --tag ${DOCKERHUB_USER}/${REPO_NAME}:latest --tag ${DOCKERHUB_USER}/${REPO_NAME}:$(date +%Y%m%d) . || { echo "Local build failed. Aborting."; exit 1; }
 fi
 
-# ── 2. Docker Hub: build + push ───────────────────────────────────────────────
-if [[ "$RUN_DOCKER" == false ]]; then
-    echo "Skipping Docker Hub push (not enabled)."
-elif [[ $(command -v docker) != "" ]]; then
-    if [[ "${REPO_VISIBILITY}" == "--private" ]]; then
-        echo "Repo is private. Skipping Docker Hub push."
-    elif [[ "${REPO_VISIBILITY}" == "--local" ]]; then
-        echo "Local mode: skipping Docker Hub push."
-    else
-        if [[ -z "$DOCKER_CHOICE" ]]; then
-            echo "Push to Docker Hub ${DOCKERHUB_USER}/${REPO_NAME}:latest?"
-            echo "  1) Yes, native platform"
-            echo "  2) Yes, multi-platform (linux/amd64,linux/arm64) via buildx"
-            echo "  3) No, skip"
-            read -p "Choice [1]: " DOCKER_CHOICE
-        fi
-        DOCKER_CHOICE=${DOCKER_CHOICE:-1}
-
-        DATE_TAG=$(date +%Y%m%d)
-        if [[ "$DOCKER_CHOICE" == "1" ]]; then
-            echo "Building and pushing native platform image..."
-            sudo docker build                 --tag ${DOCKERHUB_USER}/${REPO_NAME}:latest                 --tag ${DOCKERHUB_USER}/${REPO_NAME}:${DATE_TAG}                 .
-            sudo docker image push ${DOCKERHUB_USER}/${REPO_NAME}:latest
-            sudo docker image push ${DOCKERHUB_USER}/${REPO_NAME}:${DATE_TAG}
-        elif [[ "$DOCKER_CHOICE" == "2" ]]; then
-            echo "Building and pushing multi-platform image..."
-            sudo docker buildx build                 --platform linux/amd64,linux/arm64                 --tag ${DOCKERHUB_USER}/${REPO_NAME}:latest                 --tag ${DOCKERHUB_USER}/${REPO_NAME}:${DATE_TAG}                 --push                 .
-        else
-            echo "Skipping Docker Hub push (user choice)."
-        fi
-    fi
-fi
-
-# ── 3. Remote SSH: rsync + build ─────────────────────────────────────────────
+# ── 2. Remote SSH: rsync + build ─────────────────────────────────────────────
 if [[ "$RUN_REMOTE" == false ]]; then
     echo "Skipping remote build (not enabled)."
 elif [[ -z "$SSH_LOGIN" ]]; then
@@ -96,7 +63,7 @@ else
     ssh -p $port $user@$host "command -v rsync >/dev/null 2>&1 || { echo 'Installing rsync...'; sudo apt-get install -y rsync; }"
 
     # Sync files
-    ssh -p $port $user@$host "mkdir -p $folder"
+    ssh -p $port $user@$host "mkdir -p $folder" || exit 1
     rsync -e "ssh -p $port" . $user@$host:$folder/         -avz --delete         --exclude='.git/'         --exclude='__pycache__/'         --exclude='.DS_Store'         --exclude='._*'
         # -avz: archive, verbose, compress
 
@@ -146,11 +113,56 @@ EOF
     sudo docker build --progress=plain --tag ${REPO_NAME}:latest $folder && \
     sudo docker compose -f $compose up -d && \
     sudo docker system prune --force
-"
+" || { echo "Remote build failed. Aborting."; exit 1; }
 
-    # Local git tracking of remote deploy
+fi
+
+# ── 3. Docker Hub: build + push ───────────────────────────────────────────────
+if [[ "$RUN_DOCKER" == false ]]; then
+    echo "Skipping Docker Hub push (not enabled)."
+elif [[ $(command -v docker) != "" ]]; then
+    if [[ "${REPO_VISIBILITY}" == "--private" ]]; then
+        echo "Repo is private. Skipping Docker Hub push."
+    elif [[ "${REPO_VISIBILITY}" == "--local" ]]; then
+        echo "Local mode: skipping Docker Hub push."
+    else
+        if [[ -z "$DOCKER_CHOICE" ]]; then
+            echo "Push to Docker Hub ${DOCKERHUB_USER}/${REPO_NAME}:latest?"
+            echo "  1) Yes, native platform"
+            echo "  2) Yes, multi-platform (linux/amd64,linux/arm64) via buildx"
+            echo "  3) No, skip"
+            read -p "Choice [1]: " DOCKER_CHOICE
+        fi
+        DOCKER_CHOICE=${DOCKER_CHOICE:-1}
+
+        DATE_TAG=$(date +%Y%m%d)
+        if [[ "$DOCKER_CHOICE" == "1" ]]; then
+            echo "Pushing native platform image..."
+            if [[ "$RUN_LOCAL_BUILD_FIRST" != true ]]; then
+                sudo docker build                 --tag ${DOCKERHUB_USER}/${REPO_NAME}:latest                 --tag ${DOCKERHUB_USER}/${REPO_NAME}:${DATE_TAG}                 . || exit 1
+            fi
+            sudo docker image push ${DOCKERHUB_USER}/${REPO_NAME}:latest || exit 1
+            sudo docker image push ${DOCKERHUB_USER}/${REPO_NAME}:${DATE_TAG} || exit 1
+        elif [[ "$DOCKER_CHOICE" == "2" ]]; then
+            echo "Building and pushing multi-platform image..."
+            sudo docker buildx build                 --platform linux/amd64,linux/arm64                 --tag ${DOCKERHUB_USER}/${REPO_NAME}:latest                 --tag ${DOCKERHUB_USER}/${REPO_NAME}:${DATE_TAG}                 --push                 . || exit 1
+        else
+            echo "Skipping Docker Hub push (user choice)."
+        fi
+    fi
+fi
+
+# ── 4. Git: commit (+ push to GitHub if not local) ───────────────────────────
+if [[ "$RUN_GIT" == false ]]; then
+    echo "Skipping git commit and push (not enabled)."
+else
     git add -A
-    git commit -m 'remote deploy'
+    git commit -m 'update'
+    if [[ "$REPO_VISIBILITY" == "--local" ]]; then
+        echo "Local mode: skipping git push (no remote)."
+    else
+        git push git@github.com:${GITHUB_USER}/${REPO_NAME}.git
+    fi
 fi
     
 echo ""
