@@ -3,6 +3,33 @@ csd="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 [[ "$csd" == *.app/Contents/Resources ]] && csd="$(dirname "$(dirname "$(dirname "$csd")")")"
 cd "$csd"
 
+# ── Arguments ─────────────────────────────────────────────────────────────────
+usage() {
+    cat <<'HELP'
+upload - build, deploy, commit and push this project (switches are at the top of the script).
+
+Usage:
+    ./upload [options]
+    -m, --message M  commit message (default: "update")
+    -h, --help       show this help
+
+Notes:
+    1. Each step is switched by the RUN_* and REPO_VISIBILITY variables at the top of the script.
+    2. The commit step skips a clean tree and still pushes earlier commits.
+
+Example:
+    ./upload -m "Fix crontab"
+HELP
+}
+MSG="update"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        -m|--message) MSG="${2:?-m needs a message}"; shift 2 ;;
+        *) echo "upload: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
 # ── Project identity ──────────────────────────────────────────────────────────
 # dinit sets these four for each new project. REPO_VISIBILITY comes from dinit's
 # --private (default), --public or --local.
@@ -157,7 +184,11 @@ if [[ "$RUN_GIT" == false ]]; then
     echo "Skipping git commit and push (not enabled)."
 else
     git add -A
-    git commit -m 'update'
+    if [[ -n "$(git status --porcelain)" ]]; then
+        git commit -m "$MSG"
+    else
+        echo "Nothing to commit."
+    fi
     if [[ "$REPO_VISIBILITY" == "--local" ]]; then
         echo "Local mode: skipping git push (no remote)."
     else
