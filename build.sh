@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Named @build / @end comment pairs are extension points for project generators.
 # Staged build/release script. Keep the stage names and order; delete stages the project does not need.
 set -euo pipefail
 
+# @build project
 # ── Project identity ──────────────────────────────────────────────────────────
 REPO_NAME="myapp"
 GITHUB_USER="superkeyor"
@@ -26,7 +28,9 @@ RUN_PUBLISH="${RUN_PUBLISH-true}"     # PyPI, Docker Hub, ... (irreversible: kee
 
 STAGES=(test build sign deploy commit tag push release publish)
 REPO_URL="git@github.com:$GITHUB_USER/$REPO_NAME.git"
+# @end project
 
+# @build help
 usage() {
     cat <<'HELP'
 build.sh - test, build, sign, deploy, commit, tag, push, release and publish this project.
@@ -53,6 +57,7 @@ Example:
     ./build.sh --skip deploy -m "Fix capture"
 HELP
 }
+# @end help
 
 # ── Args ──────────────────────────────────────────────────────────────────────
 MSG="" DRY=0 ONLY=() SKIP=() BUMP=auto
@@ -79,6 +84,7 @@ in_list() { local x="$1"; shift; local i; for i in "$@"; do [[ "$i" == "$x" ]] &
 
 enabled() {
     local stage="$1" var
+    in_list "$stage" "${STAGES[@]}" || return 1
     var="RUN_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
     if [[ ${#ONLY[@]} -gt 0 ]]; then in_list "$stage" "${ONLY[@]}"; return; fi
     if [[ ${#SKIP[@]} -gt 0 ]] && in_list "$stage" "${SKIP[@]}"; then return 1; fi
@@ -116,6 +122,7 @@ next_version() {
 read_file_version() { sed -n 's/^version = "\(.*\)"$/\1/p' "$VERSION_FILE" | head -n 1; }
 write_file_version() { sed -i.bak "s/^version = \".*\"$/version = \"$1\"/" "$VERSION_FILE" && rm -f "$VERSION_FILE.bak"; }
 
+# @build version
 resolve_version() {
     local tag file=""
     tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
@@ -134,6 +141,7 @@ resolve_version() {
     fi
     [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "build.sh: bad version: $VERSION" >&2; exit 2; }
 }
+# @end version
 
 # Called by the build stage: the version file must carry the version that is built and committed.
 stamp_version() {
@@ -142,6 +150,7 @@ stamp_version() {
 }
 
 # ── Preflight ─────────────────────────────────────────────────────────────────
+# @build preflight
 preflight() {
     local_mode && return 0
     enabled push || enabled release || enabled publish || return 0
@@ -151,13 +160,17 @@ preflight() {
         git merge-base --is-ancestor FETCH_HEAD HEAD || { echo "build.sh: $REPO_NAME has commits not here; pull first" >&2; exit 1; }
     fi
 }
+# @end preflight
 
 # ── Stages ────────────────────────────────────────────────────────────────────
+# @build step_test
 step_test() {
     [[ -x scripts/check.sh ]] || { echo "   no scripts/check.sh"; return 0; }
     run scripts/check.sh
 }
+# @end step_test
 
+# @build step_build
 step_build() {
     stamp_version
     run rm -rf dist
@@ -165,11 +178,15 @@ step_build() {
     # run go build -trimpath -ldflags "-X main.version=$VERSION" -o "dist/$REPO_NAME" ./cmd/$REPO_NAME
     # (cd dist && shasum -a 256 * > SHA256SUMS)
 }
+# @end step_build
 
+# @build step_sign
 step_sign() {
     : # e.g. codesign --force --sign "$IDENTITY" "dist/$REPO_NAME"
 }
+# @end step_sign
 
+# @build step_deploy
 step_deploy() {
     [[ -n "$DEPLOY_DIR" ]] || { echo "   deploy disabled (empty deploy dir)"; return 0; }
     [[ -f "dist/$REPO_NAME" ]] || { echo "   nothing built to deploy"; return 0; }
@@ -178,19 +195,25 @@ step_deploy() {
     run rm -f "$DEPLOY_DIR/$REPO_NAME"
     run cp "dist/$REPO_NAME" "$DEPLOY_DIR/$REPO_NAME"
 }
+# @end step_deploy
 
+# @build step_commit
 step_commit() {
     if [[ -z "$(git status --porcelain)" ]]; then echo "   nothing to commit"; return 0; fi
     git status --short
     run git add -A
     run git commit -q -m "${MSG:-release $VERSION}"
 }
+# @end step_commit
 
+# @build step_tag
 step_tag() {
     if git describe --exact-match --tags --match 'v[0-9]*' HEAD >/dev/null 2>&1; then echo "   HEAD already tagged"; return 0; fi
     run git tag "v$VERSION"
 }
+# @end step_tag
 
+# @build step_push
 step_push() {
     local_mode && { echo "   local mode: skipping push (no remote)"; return 0; }
     if ! gh_ repo view "$GITHUB_USER/$REPO_NAME" >/dev/null 2>&1; then
@@ -199,16 +222,24 @@ step_push() {
     git remote get-url origin >/dev/null 2>&1 || run git remote add origin "$REPO_URL"
     run git push "$REPO_URL" main --tags
 }
+# @end step_push
 
+# @build step_release
 step_release() {
     local_mode && { echo "   local mode: skipping release"; return 0; }
     if gh_ release view "v$VERSION" --repo "$GITHUB_USER/$REPO_NAME" >/dev/null 2>&1; then echo "   v$VERSION already released"; return 0; fi
     run gh_ release create "v$VERSION" dist/* --repo "$GITHUB_USER/$REPO_NAME" --generate-notes
 }
+# @end step_release
 
+# @build step_publish
 step_publish() {
     : # e.g. uv publish (irreversible: keep last; check for an existing upload first)
 }
+# @end step_publish
+
+# @build helpers
+# @end helpers
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 for s in ${ONLY[@]+"${ONLY[@]}"} ${SKIP[@]+"${SKIP[@]}"}; do
@@ -216,6 +247,8 @@ for s in ${ONLY[@]+"${ONLY[@]}"} ${SKIP[@]+"${SKIP[@]}"}; do
 done
 resolve_version
 preflight
+# @build prepare
+# @end prepare
 for stage in "${STAGES[@]}"; do
     if enabled "$stage"; then
         printf '== %s (%s)\n' "$stage" "$VERSION"
