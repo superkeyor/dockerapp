@@ -108,6 +108,8 @@ target/
 *.rs.bk
 *.pdb
 rustc-ice-*.txt
+# Generated crash inputs from cargo-fuzz
+**/fuzz/artifacts/
 
 # ====================================
 # Python
